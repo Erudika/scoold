@@ -587,6 +587,7 @@ public class DashboardService {
 					traffic = new Sysprop(id);
 					traffic.setType(TRAFFIC_TYPE);
 				}
+				traffic.setIndexed(false);
 				for (Map.Entry<LocalDate, Long> entry : pending.visits.entrySet()) {
 					if (YearMonth.from(entry.getKey()).equals(month)) {
 						addCounter(traffic, "day_" + entry.getKey(), entry.getValue());
