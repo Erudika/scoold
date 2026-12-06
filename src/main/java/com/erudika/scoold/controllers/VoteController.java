@@ -92,6 +92,15 @@ public class VoteController {
 			return false;
 		}
 
+		ParaObject target = votable;
+		if (votable instanceof Comment) {
+			String parentId = votable.getParentid();
+			target = StringUtils.isBlank(parentId) ? null : pc.read(parentId);
+		}
+		if (!(target instanceof Post) || !utils.canAccessSpace(authUser, ((Post) target).getSpace())) {
+			return false;
+		}
+
 		try {
 			List<ParaObject> voteObjects = pc.readAll(Arrays.asList(votable.getCreatorid(),
 					new Vote(authUser.getId(), votable.getId(), Votable.VoteValue.UP).getId(),
