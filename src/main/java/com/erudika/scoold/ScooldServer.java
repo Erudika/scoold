@@ -44,6 +44,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.servlet.autoconfigure.MultipartProperties;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.error.ErrorPage;
 import org.springframework.boot.web.error.ErrorPageRegistrar;
@@ -69,6 +71,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * @author Alex Bogdanovski [alex@erudika.com]
  */
 @SpringBootApplication
+@EnableConfigurationProperties(MultipartProperties.class)
 public class ScooldServer extends SpringBootServletInitializer implements WebMvcConfigurer {
 
 	static {

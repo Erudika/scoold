@@ -1551,7 +1551,14 @@ paths:
           description: Forbidden - this feature is disabled or invalid request.
   /api/restore:
     put:
-      summary: Restores (asynchronously) a backup ZIP archive, overwriting all existing data in Scoold
+      summary: Restores a backup ZIP archive with bounded processing
+      description: >-
+        Imports a backup or Stack Overflow archive with bounded decompression and JSON batches.
+        One restore can run at a time per server process. Imports are not transactional.
+        Completed batches remain written if a later error occurs.
+        In ParaClient hybrid mode, successful processing confirms write submission,
+        not completion of remote persistence.
+        Resource limits and staging requirements are described in docs/import-security.md.
       tags:
         - backups
       security:
@@ -1576,9 +1583,19 @@ paths:
                   type: boolean
       responses:
         '200':
-          description: Restore operation has started asynchronously but is not necessarily complete.
+          description: Local restore processing has completed. In hybrid mode, remote writes may still be running.
+        '400':
+          description: Invalid import data.
         '403':
           description: Forbidden - this feature is disabled or invalid request.
+        '408':
+          description: The cooperative import deadline expired.
+        '413':
+          description: The import exceeds a resource limit.
+        '429':
+          description: Another restore is active in this server process.
+        '500':
+          description: Import configuration or database failure.
   /api/config:
     get:
       summary: Returns the current Scoold configuration as a list of properties in the HOCON or JSON formats.

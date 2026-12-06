@@ -40,18 +40,17 @@ import com.erudika.scoold.core.Question;
 import com.erudika.scoold.core.Reply;
 import com.erudika.scoold.utils.DashboardService;
 import com.erudika.scoold.utils.ScooldUtils;
+import com.erudika.scoold.utils.ImportArchive;
+import org.springframework.boot.servlet.autoconfigure.MultipartProperties;
 import static com.erudika.scoold.utils.ScooldUtils.MAX_SPACES;
 import com.erudika.scoold.utils.Version;
 import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.text.ParseException;
@@ -68,15 +67,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -111,13 +105,15 @@ public class AdminController {
 	private final ScooldUtils utils;
 	private final ParaClient pc;
 	private final DashboardService dashboardService;
+	private final MultipartProperties multipart;
 	private final Pattern uploadsRegex;
 	private final Pattern stackoverflowLinksRegex;
 	private final Pattern refImageLinkRegex;
 
-	public AdminController(ScooldUtils utils, DashboardService dashboardService) {
+	public AdminController(ScooldUtils utils, DashboardService dashboardService, MultipartProperties multipart) {
 		this.utils = utils;
 		this.dashboardService = dashboardService;
+		this.multipart = multipart;
 		this.pc = utils.getParaClient();
 		this.uploadsRegex = Pattern.compile("(http.*?)\\/upload\\/files\\/", Pattern.MULTILINE);
 		this.stackoverflowLinksRegex = Pattern.compile("https:\\/\\/(stackoverflow|stackoverflowteams)\\.com"
@@ -591,8 +587,11 @@ public class AdminController {
 			res.setStatus(HttpStatus.FORBIDDEN.value());
 			return null;
 		}
-		ObjectReader reader = ParaObjectUtils.getJsonMapper().readerFor(new TypeReference<List<Map<String, Object>>>() { });
 		String filename = file.getOriginalFilename();
+		if (!Strings.CI.endsWith(filename, ".zip") && !Strings.CI.endsWith(filename, ".json")) {
+			res.setStatus(400);
+			return null;
+		}
 		Sysprop s = new Sysprop();
 		s.setType("scooldimport");
 		s.setCreatorid(authUser.getCreatorid());
@@ -600,47 +599,63 @@ public class AdminController {
 		s.addProperty("status", "pending");
 		s.addProperty("count", 0);
 		s.addProperty("file", filename);
-		Sysprop si = pc.create(s);
+		Sysprop si = null;
 
-		Map<String, String> comments2authors = new LinkedHashMap<>();
-		Map<String, User> accounts2emails = new LinkedHashMap<>();
-		try (InputStream inputStream = file.getInputStream()) {
+		try (InputStream source = file.getInputStream();
+				ImportArchive archive = new ImportArchive(source, Strings.CI.endsWith(filename, ".zip"), CONF, multipart)) {
+			si = pc.create(s);
+			if (si == null) {
+				throw new IllegalStateException("Import task was not created.");
+			}
 			if (deleteall) {
 				logger.info("Deleting all existing objects before import...");
-				List<String> toDelete = new LinkedList<>();
 				pc.readEverything((pager) -> {
+					checkImport(archive);
 					pager.setSelect(Collections.singletonList(Config._ID));
 					List<Sysprop> objects = pc.findQuery("", "*", pager);
-					toDelete.addAll(objects.stream().map(r -> r.getId()).collect(Collectors.toList()));
+					pc.deleteAll(objects.stream().map(r -> r.getId()).collect(Collectors.toList()));
 					return objects;
 				});
-				pc.deleteAll(toDelete);
 			}
-			if (Strings.CI.endsWith(filename, ".zip")) {
-				importZipEntries(inputStream, reader, comments2authors, accounts2emails, si, isso);
-			} else if (Strings.CI.endsWith(filename, ".json")) {
-				if (isso) {
-					List<Map<String, Object>> objs = reader.readValue(inputStream);
-					importFromSOArchiveSingle(filename, objs, comments2authors, accounts2emails, si);
-				} else {
-					List<Map<String, Object>> objects = reader.readValue(inputStream);
-					List<ParaObject> toCreate = new LinkedList<ParaObject>();
-					objects.forEach(o -> toCreate.add(rewriteUploadUrls(ParaObjectUtils.setAnnotatedFields(o))));
-					si.addProperty("count", objects.size());
-					pc.createAllAsync(toCreate);
-				}
-			}
+			importArchive(archive, filename, si, isso);
+			archive.check();
 			logger.info("Imported {} objects to {}. Executed by {}", si.getProperty("count"),
 					CONF.paraAccessKey(), authUser.getCreatorid() + " " + authUser.getName());
 			si.addProperty("status", "done");
 			utils.triggerHookEvent("data.import", si, req);
 		} catch (Exception e) {
-			logger.error("Failed to import " + filename, e);
-			si.addProperty("status", "failed");
+			logger.warn("Import failed ({}).", e.getClass().getSimpleName());
+			if (si != null) {
+				si.addProperty("status", "failed");
+			}
+			res.setStatus(importFailureStatus(e));
+			return null;
 		} finally {
-			pc.updateAsync(si);
+			if (si != null) {
+				pc.updateAsync(si).join();
+			}
 		}
 		return "redirect:" + ADMINLINK + "/backup-and-restore?success=true&imported=1";
+	}
+
+	private void checkImport(ImportArchive archive) {
+		try {
+			archive.check();
+		} catch (IOException e) {
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
+	private int importFailureStatus(Exception failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof ImportArchive.Rejected) {
+				return ((ImportArchive.Rejected) cause).getStatus();
+			}
+			if (cause instanceof com.fasterxml.jackson.core.exc.StreamConstraintsException) {
+				return 413;
+			}
+		}
+		return failure instanceof IOException || failure instanceof ParseException ? 400 : 500;
 	}
 
 	@PostMapping("/set-theme")
@@ -729,62 +744,46 @@ public class AdminController {
 		}
 	}
 
-	private void importZipEntries(InputStream inputStream, ObjectReader reader, Map<String, String> comments2authors,
-			Map<String, User> accounts2emails, Sysprop si, boolean isso) throws IOException, ParseException {
-		ExecutorService uploadPool = Executors.newFixedThreadPool(20);
-		try (ZipInputStream zipIn = new ZipInputStream(inputStream)) {
-			ZipEntry zipEntry;
-			List<ParaObject> toCreate = new LinkedList<ParaObject>();
-			List<CompletableFuture<Void>> pendingUploads = new ArrayList<>();
-			long countUpdated = Utils.timestamp();
-			while ((zipEntry = zipIn.getNextEntry()) != null) {
-				if (isso) {
-					importFromSOArchive(zipIn, zipEntry, reader, comments2authors, accounts2emails, si, uploadPool);
-				} else if (zipEntry.getName().endsWith(".json")) {
-					List<Map<String, Object>> objects = reader.readValue(new FilterInputStream(zipIn) {
-						public void close() throws IOException {
-							zipIn.closeEntry();
+	private void importArchive(ImportArchive archive, String filename, Sysprop si, boolean isso) throws Exception {
+		Map<String, String> comments2authors = archive.mapping();
+		Map<String, User> accounts2emails = archive.mapping();
+		archive.read(filename, (name, input) -> {
+			if (Strings.CI.endsWith(name, ".json")) {
+				archive.json(input, objects -> {
+					if (isso) {
+						importFromSOArchiveSingle(name, objects, comments2authors, accounts2emails, si);
+					} else {
+						List<ParaObject> batch = new ArrayList<>();
+						for (Map<String, Object> object : objects) {
+							ParaObject converted = ParaObjectUtils.setAnnotatedFields(object);
+							if (converted == null) {
+								throw new IOException("Invalid import object.");
+							}
+							batch.add(rewriteUploadUrls(converted));
 						}
-					});
-					objects.forEach(o -> toCreate.add(rewriteUploadUrls(ParaObjectUtils.setAnnotatedFields(o))));
-					if (toCreate.size() >= CONF.importBatchSize()) {
-						pc.createAllAsync(List.copyOf(toCreate));
-						toCreate.clear();
+						createImportBatch(batch);
+						si.addProperty("count", Math.addExact((int) si.getProperty("count"), batch.size()));
 					}
-					si.addProperty("count", ((int) si.getProperty("count")) + objects.size());
-				} else {
-					pendingUploads.add(storeBinaryFile(zipIn, zipEntry, uploadPool));
-					if (pendingUploads.size() >= 20) {
-						CompletableFuture.allOf(pendingUploads.toArray(CompletableFuture[]::new)).join();
-						pendingUploads.clear();
-					}
-				}
-				if (Utils.timestamp() > countUpdated + TimeUnit.SECONDS.toMillis(5)) {
-					pc.updateAsync(si);
-					countUpdated = Utils.timestamp();
-				}
+					archive.check();
+					pc.updateAsync(si).join();
+				});
 			}
-			if (!toCreate.isEmpty()) {
-				pc.createAllAsync(List.copyOf(toCreate));
-			}
-			if (!pendingUploads.isEmpty()) {
-				CompletableFuture.allOf(pendingUploads.toArray(CompletableFuture[]::new)).join();
-			}
-			if (isso) {
-				// apply additional fixes to data
-				updateSOCommentAuthors(comments2authors);
-				updateSOUserAccounts(accounts2emails);
-			}
-		} finally {
-			uploadPool.shutdown();
+			// ImportArchive drains ignored binary entries through the same byte limits.
+		});
+		if (isso) {
+			updateSOCommentAuthors(comments2authors, archive);
+			archive.check();
+			updateSOUserAccounts(accounts2emails, archive);
 		}
 	}
 
-	private CompletableFuture<Void> storeBinaryFile(ZipInputStream zipIn, ZipEntry zipEntry, ExecutorService uploadPool)
-			throws IOException {
-		// IN PRO: store files in ./uploads
-		logger.info("Unable to import file {} - this feature is available only in Scoold Pro.", zipEntry.getName());
-		return CompletableFuture.completedFuture(null);
+	private void createImportBatch(List<ParaObject> batch) {
+		// In Lambda mode ParaClient submits the write without returning stored objects.
+		// Otherwise, wait for this batch so pending client requests stay bounded.
+		List<ParaObject> result = pc.createAllAsync(batch).join();
+		if (Para.getConfig().executorServiceEnabled() && (result == null || result.size() != batch.size())) {
+			throw new IllegalStateException("Import batch was not fully acknowledged.");
+		}
 	}
 
 	private long loadBinaryFiles(ZipOutputStream zipOut) throws IOException {
@@ -803,22 +802,6 @@ public class AdminController {
 			((Post) po).setBody(sb.toString());
 		}
 		return po;
-	}
-
-	private List<ParaObject> importFromSOArchive(ZipInputStream zipIn, ZipEntry zipEntry, ObjectReader mapReader,
-			Map<String, String> comments2authors, Map<String, User> accounts2emails, Sysprop si, ExecutorService uploadPool)
-			throws IOException, ParseException {
-		if (zipEntry.getName().endsWith(".json")) {
-			List<Map<String, Object>> objs = mapReader.readValue(new FilterInputStream(zipIn) {
-				public void close() throws IOException {
-					zipIn.closeEntry();
-				}
-			});
-			return importFromSOArchiveSingle(zipEntry.getName(), objs, comments2authors, accounts2emails, si);
-		} else {
-			storeBinaryFile(zipIn, zipEntry, uploadPool);
-			return Collections.emptyList();
-		}
 	}
 
 	private List<ParaObject> importFromSOArchiveSingle(String fileName, List<Map<String, Object>> objs,
@@ -910,12 +893,12 @@ public class AdminController {
 			toImport.add(p);
 			imported++;
 			if (toImport.size() >= CONF.importBatchSize()) {
-				pc.createAllAsync(List.copyOf(toImport));
+				createImportBatch(List.copyOf(toImport));
 				toImport.clear();
 			}
 		}
 		if (!toImport.isEmpty()) {
-			pc.createAllAsync(List.copyOf(toImport));
+			createImportBatch(List.copyOf(toImport));
 			toImport.clear();
 		}
 		si.addProperty("count", ((int) si.getProperty("count")) + imported);
@@ -930,12 +913,12 @@ public class AdminController {
 			toImport.add(t);
 			imported++;
 			if (toImport.size() >= CONF.importBatchSize()) {
-				pc.createAllAsync(List.copyOf(toImport));
+				createImportBatch(List.copyOf(toImport));
 				toImport.clear();
 			}
 		}
 		if (!toImport.isEmpty()) {
-			pc.createAllAsync(List.copyOf(toImport));
+			createImportBatch(List.copyOf(toImport));
 			toImport.clear();
 		}
 		si.addProperty("count", ((int) si.getProperty("count")) + imported);
@@ -964,12 +947,12 @@ public class AdminController {
 			toImport.add(c);
 			imported++;
 			if (toImport.size() >= CONF.importBatchSize()) {
-				pc.createAllAsync(List.copyOf(toImport));
+				createImportBatch(List.copyOf(toImport));
 				toImport.clear();
 			}
 		}
 		if (!toImport.isEmpty()) {
-			pc.createAllAsync(List.copyOf(toImport));
+			createImportBatch(List.copyOf(toImport));
 			toImport.clear();
 		}
 		si.addProperty("count", ((int) si.getProperty("count")) + imported);
@@ -1024,15 +1007,16 @@ public class AdminController {
 				accounts2emails.put(u.getCreatorid(), cu);
 			} else {
 				cachedUser.setId(u.getId());
+				accounts2emails.put(u.getCreatorid(), cachedUser);
 			}
 
 			if (toImport.size() >= CONF.importBatchSize()) {
-				pc.createAllAsync(List.copyOf(toImport));
+				createImportBatch(List.copyOf(toImport));
 				toImport.clear();
 			}
 		}
 		if (!toImport.isEmpty()) {
-			pc.createAllAsync(List.copyOf(toImport));
+			createImportBatch(List.copyOf(toImport));
 			toImport.clear();
 		}
 		si.addProperty("count", ((int) si.getProperty("count")) + imported);
@@ -1052,41 +1036,45 @@ public class AdminController {
 			} else {
 				cachedUser.setEmail(email);
 				cachedUser.setIdentifier(email);
+				accounts2emails.put(accountId, cachedUser);
 			}
 		}
 	}
 
-	private void updateSOCommentAuthors(Map<String, String> comments2authors) {
+	private void updateSOCommentAuthors(Map<String, String> comments2authors, ImportArchive archive) throws IOException {
 		logger.info("Importing {} comment authors...", comments2authors.size());
-		if (!comments2authors.isEmpty()) {
-			// fetch & update comment author names
-			Map<String, ParaObject> authors = pc.readAll(new ArrayList<>(comments2authors.values().
-					stream().filter(id -> !id.equals("user_null")).distinct().toList())).stream().
-					collect(Collectors.toMap(k -> k.getId(), v -> v));
-			List<Map<String, String>> toPatch = new LinkedList<>();
-			for (Map.Entry<String, String> entry : comments2authors.entrySet()) {
-				Map<String, String> user = new HashMap<>();
-				user.put(Config._ID, entry.getKey());
-				if (authors.containsKey(entry.getValue())) {
-					user.put("authorName", authors.get(entry.getValue()).getName());
-				}
-				toPatch.add(user);
-				if (toPatch.size() >= CONF.importBatchSize()) {
-					pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class);
-					toPatch.clear();
-				}
+		var entries = comments2authors.entrySet().iterator();
+		while (entries.hasNext()) {
+			archive.check();
+			List<Map.Entry<String, String>> batch = new ArrayList<>();
+			while (entries.hasNext() && batch.size() < CONF.importBatchSize()) {
+				batch.add(entries.next());
 			}
-			if (!toPatch.isEmpty()) {
-				pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class);
-				toPatch.clear();
-			}
+			patchSOCommentAuthors(batch);
 		}
 	}
 
-	private void updateSOUserAccounts(Map<String, User> accounts2emails) {
+	private void patchSOCommentAuthors(List<Map.Entry<String, String>> batch) {
+		Map<String, ParaObject> authors = pc.readAll(batch.stream().map(Map.Entry::getValue)
+				.filter(id -> !id.equals("user_null")).distinct().toList()).stream()
+				.collect(Collectors.toMap(ParaObject::getId, author -> author));
+		List<Map<String, String>> patches = new ArrayList<>();
+		for (Map.Entry<String, String> entry : batch) {
+			Map<String, String> patch = new HashMap<>();
+			patch.put(Config._ID, entry.getKey());
+			if (authors.containsKey(entry.getValue())) {
+				patch.put("authorName", authors.get(entry.getValue()).getName());
+			}
+			patches.add(patch);
+		}
+		pc.invokePatchAsync("_batch", patches, Map.class).join();
+	}
+
+	private void updateSOUserAccounts(Map<String, User> accounts2emails, ImportArchive archive) throws IOException {
 		logger.info("Importing {} account details...", accounts2emails.size());
 		List<Map<String, String>> toPatch = new LinkedList<>();
 		for (Map.Entry<String, User> entry : accounts2emails.entrySet()) {
+			archive.check();
 			User u = entry.getValue();
 			Map<String, String> user = new HashMap<>();
 			user.put(Config._ID, u.getId());
@@ -1094,12 +1082,12 @@ public class AdminController {
 			user.put(Config._IDENTIFIER, u.getEmail());
 			toPatch.add(user);
 			if (toPatch.size() >= CONF.importBatchSize()) {
-				pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class);
+				pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class).join();
 				toPatch.clear();
 			}
 		}
 		if (!toPatch.isEmpty()) {
-			pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class);
+			pc.invokePatchAsync("_batch", List.copyOf(toPatch), Map.class).join();
 			toPatch.clear();
 		}
 	}
