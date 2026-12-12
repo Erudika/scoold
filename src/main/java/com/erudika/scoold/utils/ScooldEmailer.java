@@ -22,12 +22,19 @@ import com.erudika.para.core.email.Emailer;
 import static com.erudika.para.core.email.Emailer.logger;
 import com.erudika.para.core.utils.Para;
 import com.erudika.scoold.ScooldConfig;
+import jakarta.mail.Address;
+import jakarta.mail.Message.RecipientType;
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.util.ByteArrayDataSource;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.mail.MailException;
+import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.mail.javamail.MimeMessagePreparator;
@@ -68,11 +75,48 @@ public class ScooldEmailer implements Emailer {
 				msg.addAttachment(fileName, attachment);
 			}
 		};
-		try {
-			Para.asyncExecute(() -> mailSender.send(preparator));
-			logger.debug("Email sent to {}, {}", emails, subject);
-		} catch (MailException ex) {
-			logger.error("Failed to send email. {}", ex.getMessage());
+		Para.asyncExecute(() -> {
+			try {
+				mailSender.send(preparator);
+				logger.debug("SMTP accepted email for its recipients.");
+			} catch (MailSendException ex) {
+				logSendFailure(ex, emails.size() > 1 ? RecipientType.BCC : RecipientType.TO);
+			} catch (MailException ex) {
+				logger.error("Failed to send email. {}", ex.getMessage());
+			}
+		});
+	}
+
+	private void logSendFailure(MailSendException failure, RecipientType intendedRecipientType) {
+		for (var failed : failure.getFailedMessages().entrySet()) {
+			if (!(failed.getKey() instanceof MimeMessage message) ||
+					!(failed.getValue() instanceof SendFailedException rejected) ||
+					rejected.getValidSentAddresses() == null) {
+				continue;
+			}
+			try {
+				// The visible To address for a BCC batch is not an intended recipient.
+				Address[] recipients = message.getRecipients(intendedRecipientType);
+				if (recipients == null) {
+					continue;
+				}
+				Set<Address> intended = new HashSet<>(Arrays.asList(recipients));
+				int total = intended.size();
+				intended.retainAll(Arrays.asList(rejected.getValidSentAddresses()));
+				int accepted = intended.size();
+				if (accepted == 0) {
+					continue;
+				}
+				if (accepted == total) {
+					logger.debug("SMTP accepted email for all intended recipients.");
+				} else {
+					logger.warn("SMTP accepted email for {} of {} intended recipients.", accepted, total);
+				}
+				return;
+			} catch (MessagingException ex) {
+				logger.debug("Could not read the intended recipients of the failed email.", ex);
+			}
 		}
+		logger.error("Failed to send email. {}", failure.getMessage());
 	}
 }
