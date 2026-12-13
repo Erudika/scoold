@@ -57,6 +57,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Objects;
 import java.util.Set;
 import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -161,8 +162,7 @@ public class QuestionController {
 
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (!utils.canEdit(showPost, authUser) || showPost == null) {
-			model.addAttribute("post", showPost);
+		if (!utils.canEditParentPost(authUser, showPost)) {
 			if (utils.isAjaxRequest(req)) {
 				res.setStatus(400);
 				return "blank";
@@ -290,7 +290,7 @@ public class QuestionController {
 	public String modApprove(@PathVariable String id, HttpServletRequest req) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (utils.isMod(authUser)) {
+		if (utils.isMod(authUser) && utils.canAccessParentPost(authUser, showPost)) {
 			if (showPost instanceof UnapprovedQuestion) {
 				showPost.setType(Utils.type(Question.class));
 				showPost.setApprovedby(authUser);
@@ -307,20 +307,28 @@ public class QuestionController {
 			}
 			utils.deleteReportsAfterModAction(showPost);
 		}
-		return "redirect:" + ((showPost == null) ? QUESTIONSLINK : showPost.getPostLinkForRedirect());
+		return "redirect:" + (utils.canAccessParentPost(authUser, showPost) ? showPost.getPostLinkForRedirect() : QUESTIONSLINK);
 	}
 
 	@PostMapping("/{id}/approve/{answerid}")
 	public String approve(@PathVariable String id, @PathVariable String answerid, HttpServletRequest req) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (!utils.canEdit(showPost, authUser) || showPost == null) {
+		if (!utils.canEditParentPost(authUser, showPost) || showPost.isReply()) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (answerid != null && utils.canApproveReply(showPost, authUser)) {
-			Reply answer = (Reply) pc.read(answerid);
+			Object answerObject = pc.read(answerid);
+			Reply answer = answerObject instanceof Reply ? (Reply) answerObject : null;
 
-			if (answer != null && answer.isReply()) {
+			if (answer != null && answer.isReply() && Objects.equals(showPost.getId(), answer.getParentid())) {
+				if (!StringUtils.isBlank(showPost.getAnswerid()) && !answerid.equals(showPost.getAnswerid())) {
+					Object previous = pc.read(showPost.getAnswerid());
+					if (!(previous instanceof Reply) ||
+							!Objects.equals(showPost.getId(), ((Reply) previous).getParentid())) {
+						return "redirect:" + showPost.getPostLinkForRedirect();
+					}
+				}
 				Profile author = pc.read(answer.getCreatorid());
 				if (author != null && utils.isAuthenticated(req)) {
 					boolean samePerson = author.equals(authUser);
@@ -359,7 +367,7 @@ public class QuestionController {
 	public String close(@PathVariable String id, HttpServletRequest req) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (showPost == null) {
+		if (!utils.canAccessParentPost(authUser, showPost)) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (utils.isMod(authUser) && !showPost.isReply()) {
@@ -379,7 +387,8 @@ public class QuestionController {
 		Post question = pc.read(id);
 		Post answer = pc.read(answerid);
 		Profile authUser = utils.getAuthUser(req);
-		if (question == null || answer == null) {
+		if (!utils.canAccessParentPost(authUser, question) || !utils.canAccessParentPost(authUser, answer)
+				|| question.isReply() || !answer.isReply() || !Objects.equals(question.getId(), answer.getParentid())) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (utils.isMod(authUser) && answer.isReply()) {
@@ -406,12 +415,11 @@ public class QuestionController {
 	public String restore(@PathVariable String id, @PathVariable String revisionid, HttpServletRequest req) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (!utils.canEdit(showPost, authUser) || showPost == null) {
+		if (!utils.canEditParentPost(authUser, showPost)) {
 			return "redirect:" + req.getRequestURI();
 		}
-		if (utils.canEdit(showPost, authUser)) {
+		if (showPost.restoreRevision(revisionid, req)) {
 			utils.addBadge(authUser, Badge.BACKINTIME, true);
-			showPost.restoreRevision(revisionid, req);
 		}
 		return "redirect:" + showPost.getPostLinkForRedirect();
 	}
@@ -420,8 +428,7 @@ public class QuestionController {
 	public String delete(@PathVariable String id, HttpServletRequest req, Model model) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (!utils.canEdit(showPost, authUser) || showPost == null) {
-			model.addAttribute("post", showPost);
+		if (!utils.canEditParentPost(authUser, showPost)) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (!showPost.isReply()) {
@@ -452,7 +459,7 @@ public class QuestionController {
 	public String deprecate(@PathVariable String id, HttpServletRequest req) {
 		Post showPost = pc.read(id);
 		Profile authUser = utils.getAuthUser(req);
-		if (!utils.canEdit(showPost, authUser) || showPost == null) {
+		if (!utils.canEditParentPost(authUser, showPost)) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (utils.canEdit(showPost, authUser)) {
@@ -468,8 +475,8 @@ public class QuestionController {
 		Post showPost = pc.read(id);
 		Post targetPost = pc.read(id2);
 		Profile authUser = utils.getAuthUser(req);
-		if (!(utils.canEdit(showPost, authUser) && utils.canEdit(targetPost, authUser)) || showPost == null ||
-				targetPost == null || showPost.isReply() || targetPost.isReply() || showPost.equals(targetPost)) {
+		if (!utils.canEditParentPost(authUser, showPost) || !utils.canEditParentPost(authUser, targetPost) ||
+				showPost.isReply() || targetPost.isReply() || showPost.equals(targetPost)) {
 			return "redirect:" + req.getRequestURI();
 		}
 		if (utils.canEdit(showPost, authUser) && utils.canEdit(targetPost, authUser)) {

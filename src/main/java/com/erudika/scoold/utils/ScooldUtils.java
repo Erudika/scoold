@@ -1915,6 +1915,24 @@ public final class ScooldUtils {
 				(authUser.hasBadge(TEACHER) || isMod(authUser) || isMine(showPost, authUser)) : false;
 	}
 
+	public boolean canAccessParentPost(Profile user, Post post) {
+		if (post == null) {
+			return false;
+		}
+		if (post.isReply()) {
+			Object parent = getParaClient().read(post.getParentid());
+			if (!(parent instanceof Question)) {
+				return false;
+			}
+			post = (Post) parent;
+		}
+		return canAccessSpace(user, post.getSpace());
+	}
+
+	public boolean canEditParentPost(Profile user, Post post) {
+		return canAccessParentPost(user, post) && canEdit(post, user);
+	}
+
 	public boolean isFeedback(Post showPost) {
 		return showPost != null && showPost.isFeedback();
 	}

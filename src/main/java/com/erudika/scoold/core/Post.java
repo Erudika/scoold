@@ -576,9 +576,10 @@ public abstract class Post extends Sysprop {
 		return "";
 	}
 
-	public void restoreRevision(String revisionid, HttpServletRequest req) {
-		Revision rev = client().read(revisionid);
-		if (rev != null) {
+	public boolean restoreRevision(String revisionid, HttpServletRequest req) {
+		Object candidate = client().read(revisionid);
+		if (candidate instanceof Revision && getId() != null && getId().equals(((Revision) candidate).getParentid())) {
+			Revision rev = (Revision) candidate;
 			//copy rev data to post
 			setTitle(rev.getTitle());
 			setBody(rev.getBody());
@@ -588,7 +589,9 @@ public abstract class Post extends Sysprop {
 			//update post without creating a new revision
 			client().update(this);
 			ScooldUtils.getInstance().triggerHookEvent("revision.restore", rev, req);
+			return true;
 		}
+		return false;
 	}
 
 	public void addFollower(User user) {
