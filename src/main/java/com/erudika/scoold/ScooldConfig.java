@@ -3457,6 +3457,16 @@ public class ScooldConfig extends Config {
 		return getConfigInt("import_batch_size", 100);
 	}
 
+	@Documented(position = 2972,
+			identifier = "export_page_size",
+			value = "1000",
+			type = Integer.class,
+			category = "Miscellaneous",
+			description = "Number of objects requested per export batch request, between 1 and 2000.")
+	public int exportPageSize() {
+		return Math.max(1, Math.min(2000, getConfigInt("export_page_size", 1000)));
+	}
+
 	@Documented(position = 2980,
 			identifier = "connection_retries_max",
 			value = "10",

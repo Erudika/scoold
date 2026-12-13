@@ -550,7 +550,7 @@ public class AdminController {
 		response.setContentType("application/zip");
 		response.setHeader("Content-Disposition", "attachment;filename=" + fileName + ".zip");
 		return new ResponseEntity<StreamingResponseBody>(out -> {
-			// export all fields, even those which are JSON-ignored
+			// Include stored fields even when they are JSON-ignored.
 			ObjectWriter writer = JsonMapper.builder().disable(MapperFeature.USE_ANNOTATIONS).build().writer().
 					without(SerializationFeature.INDENT_OUTPUT).
 					without(JsonGenerator.Feature.AUTO_CLOSE_TARGET);
@@ -558,13 +558,14 @@ public class AdminController {
 				long count = 0;
 				int partNum = 0;
 				// find all objects even if there are more than 10000 users in the system
-				Pager pager = new Pager(1, "_docid", false, CONF.maxItemsPerPage());
+				Pager pager = new Pager(1, "_docid", false, CONF.exportPageSize());
 				List<ParaObject> objects;
 				do {
 					objects = pc.findQuery("", "*", pager);
 					ZipEntry zipEntry = new ZipEntry(fileName + "_part" + (++partNum) + ".json");
 					zipOut.putNextEntry(zipEntry);
-					writer.writeValue(zipOut, objects);
+					writer.writeValue(zipOut, objects.stream().
+							map(object -> ParaObjectUtils.getAnnotatedFields(object, false)).collect(Collectors.toList()));
 					count += objects.size();
 				} while (!objects.isEmpty());
 				// also export all uploaded files
