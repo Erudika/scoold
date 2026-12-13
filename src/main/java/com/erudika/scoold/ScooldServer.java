@@ -44,9 +44,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.servlet.autoconfigure.MultipartProperties;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.error.ErrorPage;
 import org.springframework.boot.web.error.ErrorPageRegistrar;
 import org.springframework.boot.web.error.ErrorPageRegistry;
@@ -265,6 +265,8 @@ public class ScooldServer extends SpringBootServletInitializer implements WebMvc
 		velocityProperties.put(RuntimeConstants.FILE_RESOURCE_LOADER_CACHE, CONF.inProduction());
 		velocityProperties.put(RuntimeConstants.VM_LIBRARY_AUTORELOAD, !CONF.inProduction());
 		velocityProperties.put(RuntimeConstants.VM_PERM_ALLOW_INLINE_REPLACE_GLOBAL, true);
+		velocityProperties.put(RuntimeConstants.STRICT_MATH, true);
+		velocityProperties.put(RuntimeConstants.RUNTIME_DEPRECATION_WARN, false);
 		velocityProperties.put(RuntimeConstants.EVENTHANDLER_REFERENCEINSERTION,
 				"org.apache.velocity.app.event.implement.EscapeHtmlReference");
 		velocityProperties.put("eventhandler.escape.html.match", "^(?!\\$!?\\{?_).+$");
